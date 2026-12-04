@@ -151,6 +151,18 @@ func (m *MachineScope) LocateProxmoxNode() string {
 	return node
 }
 
+// ListProxmoxMachinesForCluster returns the ProxmoxMachines of the machine's cluster,
+// in the machine's namespace, including the machine itself.
+func (m *MachineScope) ListProxmoxMachinesForCluster(ctx context.Context) ([]infrav1.ProxmoxMachine, error) {
+	var list infrav1.ProxmoxMachineList
+	if err := m.client.List(ctx, &list, client.InNamespace(m.Namespace()), client.MatchingLabels{
+		clusterv1.ClusterNameLabel: m.Cluster.Name,
+	}); err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
 // GetProviderID returns the ProxmoxMachine providerID from the spec.
 func (m *MachineScope) GetProviderID() string {
 	return m.ProxmoxMachine.Spec.ProviderID

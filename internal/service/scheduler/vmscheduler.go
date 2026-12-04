@@ -24,7 +24,9 @@ import (
 	"sort"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
+	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/util"
 
 	infrav1 "github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
@@ -51,9 +53,14 @@ func ScheduleVM(ctx context.Context, machineScope *scope.MachineScope) (string, 
 	// Use the default allowed nodes from the ProxmoxCluster.
 	allowedNodes := machineScope.InfraCluster.ProxmoxCluster.Spec.AllowedNodes
 	schedulerHints := machineScope.InfraCluster.ProxmoxCluster.Spec.SchedulerHints
-	locations := machineScope.InfraCluster.ProxmoxCluster.Status.NodeLocations.Workers
-	if util.IsControlPlaneMachine(machineScope.Machine) {
-		locations = machineScope.InfraCluster.ProxmoxCluster.Status.NodeLocations.ControlPlane
+	locations, err := liveNodeLocations(ctx, machineScope)
+	if err != nil {
+		// Fall back to the locations recorded in the ProxmoxCluster status.
+		logr.FromContextOrDiscard(ctx).Error(err, "cannot count the cluster VMs per node, using the status node locations")
+		locations = machineScope.InfraCluster.ProxmoxCluster.Status.NodeLocations.Workers
+		if util.IsControlPlaneMachine(machineScope.Machine) {
+			locations = machineScope.InfraCluster.ProxmoxCluster.Status.NodeLocations.ControlPlane
+		}
 	}
 
 	// If ProxmoxMachine defines allowedNodes use them instead
@@ -62,6 +69,68 @@ func ScheduleVM(ctx context.Context, machineScope *scope.MachineScope) (string, 
 	}
 
 	return selectNode(ctx, client, machineScope.ProxmoxMachine, locations, allowedNodes, schedulerHints)
+}
+
+// liveNodeLocations returns where the VMs that the new machine must be spread against currently run.
+//
+// The ProxmoxCluster status node locations are not reliable for that: entries of deleted machines can
+// stay there, a rollout still counts the machines being replaced, and a VM moved by Proxmox (manual or
+// HA migration) keeps its old node. Instead, the ProxmoxMachines of the cluster are listed and:
+//   - machines being deleted and the machine being scheduled are ignored;
+//   - a control plane machine is spread against the other control plane machines;
+//   - a worker machine is spread against the machines of its MachineSet when it has one (a rollout
+//     then spreads the new MachineSet whatever the order in which the old machines are deleted),
+//     otherwise against all the worker machines;
+//   - the node is the one Proxmox reports for the VM, falling back to the machine status.
+func liveNodeLocations(ctx context.Context, machineScope *scope.MachineScope) ([]infrav1.NodeLocation, error) {
+	machines, err := machineScope.ListProxmoxMachinesForCluster(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	self := machineScope.ProxmoxMachine
+	isControlPlane := util.IsControlPlaneMachine(machineScope.Machine)
+	setName, hasSet := machineScope.Machine.GetLabels()[clusterv1.MachineSetNameLabel]
+
+	var locations []infrav1.NodeLocation
+	for i := range machines {
+		m := &machines[i]
+		if m.Name == self.Name || !m.DeletionTimestamp.IsZero() {
+			continue
+		}
+		_, mIsControlPlane := m.GetLabels()[clusterv1.MachineControlPlaneLabel]
+		if mIsControlPlane != isControlPlane {
+			continue
+		}
+		if !isControlPlane && hasSet && m.GetLabels()[clusterv1.MachineSetNameLabel] != setName {
+			continue
+		}
+		node := currentNode(ctx, machineScope, m)
+		if node == "" {
+			continue
+		}
+		locations = append(locations, infrav1.NodeLocation{
+			Machine: corev1.LocalObjectReference{Name: m.Name},
+			Node:    node,
+		})
+	}
+	return locations, nil
+}
+
+// currentNode returns the node the machine's VM runs on according to Proxmox, or the node recorded
+// in the machine status when Proxmox cannot tell (VM not created yet, API error, VMID reused by
+// another VM). It returns "" when neither is known.
+func currentNode(ctx context.Context, machineScope *scope.MachineScope, m *infrav1.ProxmoxMachine) string {
+	recorded := ptr.Deref(m.Status.ProxmoxNode, "")
+	vmID := m.GetVirtualMachineID()
+	if vmID <= 0 {
+		return recorded
+	}
+	res, err := machineScope.InfraCluster.ProxmoxClient.FindVMResource(ctx, uint64(vmID))
+	if err != nil || res == nil || res.Name != m.Name || res.Node == "" {
+		return recorded
+	}
+	return res.Node
 }
 
 func selectNode(

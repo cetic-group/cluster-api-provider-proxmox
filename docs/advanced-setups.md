@@ -168,6 +168,15 @@ clusterctl generate cluster test-bgp-lb  \
   --flavor=cilium-load-balancer > cluster.yaml
 ```
 
+#### Spreading VMs across nodes
+
+Among the allowed nodes with enough memory, the scheduler picks the one running the fewest VMs of the same group:
+
+* a control plane machine is spread against the other control plane machines of the cluster;
+* a worker machine is spread against the machines of its MachineSet (or against all the workers when it has no MachineSet). During a rollout, the new MachineSet is therefore spread evenly, whatever the order in which the old machines are deleted.
+
+The count uses the existing ProxmoxMachines of the cluster, ignoring the ones being deleted, and the node Proxmox reports for each VM, so a VM moved by a (HA) migration is counted on its current node.
+
 #### Node over-/ underprovisioning
 
 By default our scheduler only allows to allocate as much memory to guests as the host has. This might not be a desirable behaviour in all cases. For example, one might to explicitly want to overprovision their host's memory, or to reserve bit of the host's memory for itself.
