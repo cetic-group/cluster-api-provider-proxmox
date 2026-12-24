@@ -907,8 +907,9 @@ func TestProxmoxAPIClient_CloudInitStatus(t *testing.T) {
 // use" (PVE 8 and older answered "VM <id> already exists").
 func pve9VMIDInUseResponder(vmID int64) httpmock.Responder {
 	return httpmock.NewJsonResponderOrPanic(http.StatusBadRequest, map[string]any{
-		"data":   nil,
-		"errors": map[string]string{"vmid": fmt.Sprintf("guest ID %d is already in use", vmID)},
+		"data":    nil,
+		"message": "Parameter verification failed.\n",
+		"errors":  map[string]string{"vmid": fmt.Sprintf("guest ID %d is already in use", vmID)},
 	}).Once()
 }
 
@@ -920,6 +921,12 @@ func TestProxmoxAPIClient_CheckID(t *testing.T) {
 		fails     bool
 	}{
 		{name: "free", responder: newJSONResponder(200, "101"), free: true},
+		{name: "free, numeric answer", responder: newJSONResponder(200, 101), free: true},
+		{name: "200 with another vmid", responder: newJSONResponder(200, "102"), fails: true},
+		{name: "200 without data", responder: newJSONResponder(200, nil), fails: true},
+		{name: "404 is not free", responder: newJSONResponder(404, nil), fails: true},
+		{name: "502 html is not free", responder: httpmock.NewStringResponder(502, "<html>bad gateway</html>").Once(), fails: true},
+		{name: "503 html is not free", responder: httpmock.NewStringResponder(503, "<html>unavailable</html>").Once(), fails: true},
 		{name: "taken before PVE 9", responder: newJSONResponder(400, "VM 101 already exists")},
 		{name: "taken on PVE 9", responder: pve9VMIDInUseResponder(101)},
 		{name: "other error", responder: newJSONResponder(500, nil), fails: true},

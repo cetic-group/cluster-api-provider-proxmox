@@ -19,10 +19,12 @@ package goproxmox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -306,15 +308,24 @@ func (c *APIClient) EnsureHAResource(ctx context.Context, vmID int64, state infr
 // ("VM <id> already exists"). PVE 9 answers "guest ID <id> is already in use"
 // instead, which go-proxmox returns as an error: DeleteVM then failed on every
 // existing VM and no CAPI machine could be deleted. Both answers mean "taken".
+//
+// "Free" is only concluded from an explicit answer: the vmid echoed back in
+// data. go-proxmox returns no error for statuses such as 404, 502 or 503 when
+// no target is given, and treating those as "free" would let DeleteVM drop the
+// finalizer of a VM that still exists.
 func (c *APIClient) CheckID(ctx context.Context, vmid int64) (bool, error) {
-	err := c.Get(ctx, fmt.Sprintf("/cluster/nextid?vmid=%d", vmid), nil)
-	if err == nil {
-		return true, nil
+	var answer json.RawMessage
+	err := c.Get(ctx, fmt.Sprintf("/cluster/nextid?vmid=%d", vmid), &answer)
+	if err != nil {
+		if vmidTaken(err, vmid) {
+			return false, nil
+		}
+		return false, err
 	}
-	if vmidTaken(err, vmid) {
-		return false, nil
+	if strings.Trim(string(answer), `"`) != strconv.FormatInt(vmid, 10) {
+		return false, fmt.Errorf("unexpected answer from /cluster/nextid for vmid %d: %q", vmid, string(answer))
 	}
-	return false, err
+	return true, nil
 }
 
 // vmidTaken reports whether a /cluster/nextid error means the vmid is in use,
