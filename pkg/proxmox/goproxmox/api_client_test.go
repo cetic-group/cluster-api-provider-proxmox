@@ -901,3 +901,66 @@ func TestProxmoxAPIClient_CloudInitStatus(t *testing.T) {
 		})
 	}
 }
+
+// pve9VMIDInUseResponder mimics the PVE 9 answer of /cluster/nextid for a vmid
+// already taken: a 400 whose "errors" key carries "guest ID <id> is already in
+// use" (PVE 8 and older answered "VM <id> already exists").
+func pve9VMIDInUseResponder(vmID int64) httpmock.Responder {
+	return httpmock.NewJsonResponderOrPanic(http.StatusBadRequest, map[string]any{
+		"data":   nil,
+		"errors": map[string]string{"vmid": fmt.Sprintf("guest ID %d is already in use", vmID)},
+	}).Once()
+}
+
+func TestProxmoxAPIClient_CheckID(t *testing.T) {
+	tests := []struct {
+		name      string
+		responder httpmock.Responder
+		free      bool
+		fails     bool
+	}{
+		{name: "free", responder: newJSONResponder(200, "101"), free: true},
+		{name: "taken before PVE 9", responder: newJSONResponder(400, "VM 101 already exists")},
+		{name: "taken on PVE 9", responder: pve9VMIDInUseResponder(101)},
+		{name: "other error", responder: newJSONResponder(500, nil), fails: true},
+		{name: "another vmid in use is not ours", responder: pve9VMIDInUseResponder(1010), fails: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := newTestClient(t)
+			httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`, test.responder)
+
+			free, err := client.CheckID(context.Background(), 101)
+
+			if test.fails {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, test.free, free)
+		})
+	}
+}
+
+// TestProxmoxAPIClient_DeleteVM_PVE9 is the regression test of the PVE 9
+// answer: DeleteVM used to stop on "guest ID <id> is already in use" and never
+// delete the VM, so CAPI machines stayed in Deleting forever.
+func TestProxmoxAPIClient_DeleteVM_PVE9(t *testing.T) {
+	client := newTestClient(t)
+	upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+
+	httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`, pve9VMIDInUseResponder(101))
+	httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/status`,
+		newJSONResponder(200, proxmox.Node{Name: "test"}))
+	httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/101/status/current`,
+		newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 101}))
+	httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/101/config`,
+		newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
+	httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/101`,
+		newJSONResponder(200, upid))
+
+	task, err := client.DeleteVM(context.Background(), "test", 101)
+
+	require.NoError(t, err)
+	require.Equal(t, "qmdestroy", task.Type)
+}
