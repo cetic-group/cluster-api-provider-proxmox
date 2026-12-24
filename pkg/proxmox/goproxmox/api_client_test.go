@@ -33,6 +33,9 @@ import (
 
 const testBaseURL = "http://pve.local.test/" // regression test against trailing /
 
+// testDestroyUPID is the task id answered to a VM deletion.
+const testDestroyUPID = "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+
 func newTestClient(t *testing.T) *APIClient {
 	httpmock.Activate()
 	t.Cleanup(httpmock.DeactivateAndReset)
@@ -567,7 +570,7 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
 			client := newTestClient(t)
 
 			// "UPID:$node:$pid:$pstart:$startime:$dtype:$id:$user"
-			upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+			upid := testDestroyUPID
 
 			httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`,
 				newJSONResponder(400, fmt.Sprintf("VM %d already exists", test.vmID)))
@@ -725,7 +728,7 @@ func boolToInt(b bool) int {
 
 func TestProxmoxAPIClient_GetTask(t *testing.T) {
 	// "UPID:$node:$pid:$pstart:$startime:$dtype:$id:$user"
-	upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+	upid := testDestroyUPID
 	upid2 := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:102:root@pam:"
 	tests := []struct {
 		name  string
@@ -954,7 +957,7 @@ func TestProxmoxAPIClient_CheckID(t *testing.T) {
 // delete the VM, so CAPI machines stayed in Deleting forever.
 func TestProxmoxAPIClient_DeleteVM_PVE9(t *testing.T) {
 	client := newTestClient(t)
-	upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+	upid := testDestroyUPID
 
 	httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`, pve9VMIDInUseResponder(101))
 	httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/status`,
