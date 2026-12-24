@@ -233,12 +233,7 @@ func (c *APIClient) DeleteVM(ctx context.Context, nodeName string, vmID int64) (
 		return nil, fmt.Errorf("cannot find node with name %s: %w", nodeName, err)
 	}
 
-	cluster, err := c.Cluster(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("cannot get cluster")
-	}
-
-	if vmidFree, err := cluster.CheckID(ctx, int(vmID)); vmidFree {
+	if vmidFree, err := c.CheckID(ctx, vmID); vmidFree {
 		return nil, ErrVMIDFree
 	} else if err != nil {
 		return nil, err
@@ -306,12 +301,28 @@ func (c *APIClient) EnsureHAResource(ctx context.Context, vmID int64, state infr
 
 // CheckID checks if the vmid is available on the cluster.
 // Returns true if the vmid is available, false if it is taken.
+//
+// go-proxmox's Cluster.CheckID only recognises the pre-PVE 9 answer
+// ("VM <id> already exists"). PVE 9 answers "guest ID <id> is already in use"
+// instead, which go-proxmox returns as an error: DeleteVM then failed on every
+// existing VM and no CAPI machine could be deleted. Both answers mean "taken".
 func (c *APIClient) CheckID(ctx context.Context, vmid int64) (bool, error) {
-	cluster, err := c.Cluster(ctx)
-	if err != nil {
-		return false, fmt.Errorf("cannot get cluster")
+	err := c.Get(ctx, fmt.Sprintf("/cluster/nextid?vmid=%d", vmid), nil)
+	if err == nil {
+		return true, nil
 	}
-	return cluster.CheckID(ctx, int(vmid))
+	if vmidTaken(err, vmid) {
+		return false, nil
+	}
+	return false, err
+}
+
+// vmidTaken reports whether a /cluster/nextid error means the vmid is in use,
+// for every supported PVE version.
+func vmidTaken(err error, vmid int64) bool {
+	msg := err.Error()
+	return strings.Contains(msg, fmt.Sprintf("VM %d already exists", vmid)) ||
+		strings.Contains(msg, fmt.Sprintf("guest ID %d is already in use", vmid))
 }
 
 // GetTask returns a task associated with upID.
